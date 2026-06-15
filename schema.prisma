@@ -1,0 +1,211 @@
+// Odisha-First Multi-Vendor Marketplace Database Schema
+// Designed for scalability, security, and seller privacy
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CUSTOMER
+  SELLER
+  ADMIN
+  FOUNDER
+}
+
+enum SellerTier {
+  BRONZE
+  SILVER
+  GOLD
+  PLATINUM
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  RETURNED
+  CANCELLED
+  DISPUTED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+  HELD
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String?   @unique
+  phone         String?   // Optional for free tier (Email OTP is primary)
+  name          String?
+  role          Role      @default(CUSTOMER)
+  passwordHash  String?   // For admin/founder MFA
+  mfaEnabled    Boolean   @default(false)
+  
+  // Free Tier Email OTP Fields
+  otp           String?
+  otpExpires    DateTime?
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  customerProfile CustomerProfile?
+  sellerProfile   SellerProfile?
+  orders          Order[]
+  reviews         Review[]
+  auditLogs       AuditLog[]
+}
+
+model CustomerProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  address         String?
+  city            String?
+  state           String   @default("Odisha")
+  pincode         String?
+  loyaltyPoints   Int      @default(0)
+  referralCode    String   @unique @default(cuid())
+  referredBy      String?  // Referral code of the referrer
+  wishlist        WishlistItem[]
+}
+
+model SellerProfile {
+  id              String     @id @default(cuid())
+  userId          String     @unique
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storeName       String
+  category        String     // e.g., "Handloom", "Millets", "Cashews"
+  location        String
+  description     String?
+  tier            SellerTier @default(BRONZE)
+  rating          Float      @default(0.0)
+  isApproved      Boolean    @default(false)
+  
+  // PRIVACY RULE: Bank details are optional at signup, encrypted, and masked
+  bankAccountName String?    // Encrypted at rest
+  bankAccountNum  String?    // Encrypted at rest (stored as hash/masked in app layer)
+  ifscCode        String?    // Encrypted at rest
+  payoutEnabled   Boolean    @default(false) // Only true after admin approval
+  
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  
+  products        Product[]
+  orders          Order[] // Seller's perspective on orders
+}
+
+model Product {
+  id              String    @id @default(cuid())
+  sellerId        String
+  seller          SellerProfile @relation(fields: [sellerId], references: [id])
+  name            String
+  description     String
+  category        String    // Flavoured Cashews, Millets, Tofu, Handloom, Handicrafts, Corporate Gifting
+  price           Float
+  stock           Int
+  images          String[]  // Array of image URLs
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  orderItems      OrderItem[]
+  reviews         Review[]
+}
+
+model Order {
+  id              String        @id @default(cuid())
+  customerId      String
+  customer        User          @relation(fields: [customerId], references: [id])
+  sellerId        String
+  seller          SellerProfile @relation(fields: [sellerId], references: [id])
+  
+  totalAmount     Float
+  platformFee     Float         // Configurable commission
+  handlingFee     Float         // Configurable handling fee
+  sellerPayout    Float         // totalAmount - platformFee - handlingFee
+  
+  status          OrderStatus   @default(PENDING)
+  paymentStatus   PaymentStatus @default(PENDING)
+  
+  shippingAddress String
+  trackingNumber  String?
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  
+  items           OrderItem[]
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id])
+  quantity    Int
+  priceAtPurchase Float // Snapshot of price
+}
+
+model Review {
+  id          String   @id @default(cuid())
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rating      Int      // 1 to 5
+  comment     String?
+  createdAt   DateTime @default(now())
+}
+
+model WishlistItem {
+  id          String   @id @default(cuid())
+  customerId  String
+  customer    CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@unique([customerId, productId])
+}
+
+// FOUNDER CONTROL: Platform-wide configurable settings
+model PlatformSettings {
+  id                String  @id @default("global_settings")
+  defaultCommission Float   @default(5.0) // Percentage
+  defaultHandlingFee Float  @default(10.0) // Fixed amount or percentage based on logic
+  whatsappApiKey    String? // Encrypted
+  paymentGatewayKey String? // Encrypted
+  updatedAt         DateTime @updatedAt
+}
+
+// SECURITY: Audit logs for all sensitive actions
+model AuditLog {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+  action      String   // e.g., "SELLER_APPROVED", "PAYOUT_RELEASED", "SETTINGS_UPDATED"
+  details     String   // JSON string of changed data
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+}
+
+// AI/Analytics: Product performance tracking
+model ProductAnalytics {
+  id          String   @id @default(cuid())
+  productId   String   @unique
+  views       Int      @default(0)
+  conversions Int      @default(0)
+  updatedAt   DateTime @updatedAt
+}
